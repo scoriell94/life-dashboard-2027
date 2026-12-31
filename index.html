@@ -2614,5 +2614,131 @@
     renderNav();
     renderApp();
   </script>
+  <script>
+// ===== Add-on: no "Tasks Completed" box + multi-day calendar events =====
+(function () {
+  // --- Habits: only Workout and Lunch count ---
+  const oldGetLog = getHabitLog;
+  getHabitLog = function (iso) {
+    const log = oldGetLog(iso);
+    // "both done" keeps the darkest calendar color
+    return { ...log, tasksDone: !!(log.workedOut && log.broughtLunch) };
+  };
+
+  setHabitLog = function (iso, field, val) {
+    if (!state.goals.habitLogs) state.goals.habitLogs = {};
+    const curr = { ...oldGetLog(iso), [field]: val };
+    delete curr.tasksDone;
+    if (!curr.workedOut && !curr.broughtLunch) delete state.goals.habitLogs[iso];
+    else state.goals.habitLogs[iso] = curr;
+  };
+
+  getHabitStatsForDates = function (list) {
+    let workouts = 0, lunches = 0;
+    list.forEach(iso => {
+      const log = oldGetLog(iso);
+      if (log.workedOut) workouts++;
+      if (log.broughtLunch) lunches++;
+    });
+    const completionPct = Math.round((workouts + lunches) / ((list.length || 1) * 2) * 100);
+    return { tasks: 0, workouts, lunches, total: list.length, completionPct };
+  };
+
+  function removeTasks(root) {
+    root.querySelectorAll('button[onclick*="tasksDone"]').forEach(b => {
+      b.parentElement.classList.remove('sm:grid-cols-3');
+      b.parentElement.classList.add('sm:grid-cols-2');
+      b.remove();
+    });
+    root.querySelectorAll('p, span').forEach(el => {
+      const text = el.textContent.trim();
+      if (['Tasks', 'Tasks Days', 'Days Tasks Done'].includes(text) && el.tagName === 'P') el.parentElement.remove();
+      else if (['Tasks', '✓ Tasks', 'T'].includes(text) || text.startsWith('T:')) el.remove();
+      else if (text.startsWith('T = Tasks')) el.textContent = 'W = Workout, L = Lunch';
+      else if (text === '2/3 Completed') el.remove();
+      else if (text === '3/3 Completed') el.lastChild.nodeValue = ' Both done';
+      else if (text === '1/3 Completed') el.lastChild.nodeValue = ' One done';
+    });
+  }
+  ['app-content', 'modal-box'].forEach(id => {
+    const root = document.getElementById(id);
+    new MutationObserver(() => removeTasks(root)).observe(root, { childList: true, subtree: true });
+  });
+
+  // --- Calendar: events that span several days ---
+  function lastDay(ev) {
+    if (ev.endDate) return ev.endDate;
+    // existing trips pick up their end date from the Travel tab
+    const trip = ev.category === 'trip' && (state.travel.trips || []).find(t => t.startDate === ev.date);
+    return (trip && trip.endDate) || ev.date;
+  }
+
+  function withEveryDay(draw, showRange) {
+    const real = state.calendar.events;
+    state.calendar.events = real.flatMap(ev => {
+      const end = lastDay(ev), days = [];
+      const title = showRange && end > ev.date ? `${ev.title} (${formatTripDateRange(ev.date, end)})` : ev.title;
+      const d = new Date(ev.date + 'T00:00:00');
+      do {
+        days.push({ ...ev, title, date: toISO(d) });
+        d.setDate(d.getDate() + 1);
+      } while (toISO(d) <= end && days.length < 366);
+      return days;
+    });
+    try { return draw(); } finally { state.calendar.events = real; }
+  }
+
+  const oldYear = renderYearGrid, oldMonth = renderMonthView, oldDay = openDayModal;
+  renderYearGrid = () => withEveryDay(oldYear);
+  renderMonthView = () => withEveryDay(oldMonth);
+
+  openDayModal = function (iso) {
+    withEveryDay(() => oldDay(iso), true);
+    document.getElementById('ev-title').insertAdjacentHTML('afterend',
+      `<label class="block text-xs font-semibold text-muted">Last day (change for multi-day)
+        <input type="date" id="ev-end" value="${iso}" min="${iso}" class="mt-1 w-full px-3 py-2.5 rounded-xl border border-stone text-sm" />
+      </label>`);
+  };
+
+  addCalEvent = function (e, iso) {
+    e.preventDefault();
+    const end = document.getElementById('ev-end').value;
+    state.calendar.events.push({
+      id: uid('ev'), date: iso, endDate: end > iso ? end : iso,
+      title: document.getElementById('ev-title').value.trim(),
+      category: document.getElementById('ev-cat').value
+    });
+    saveState(); openDayModal(iso); renderApp();
+  };
+
+  renderApp();
+})();
+</script>
+  <script>
+// ===== Add-on: workout checkboxes start fresh every Sunday =====
+(function () {
+  function resetIfNewWeek() {
+    const week = toISO(getSundayOfWeek(new Date()));
+    const w = state.workouts;
+    if (w.weekOf === week) return false;
+    // first run keeps current checks; later weeks clear them
+    if (w.weekOf) Object.values(w.schedule).forEach(day => day.forEach(item => item.done = false));
+    w.weekOf = week;
+    saveState(true);
+    return true;
+  }
+
+  const oldRender = renderApp, oldToggle = toggleWorkoutItem;
+  renderApp = function () { resetIfNewWeek(); oldRender(); };
+  toggleWorkoutItem = function (day, id) { resetIfNewWeek(); oldToggle(day, id); };
+
+  // covers a dashboard left open over the weekend
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && resetIfNewWeek()) oldRender();
+  });
+
+  renderApp();
+})();
+</script>
 </body>
 </html>
