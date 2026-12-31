@@ -967,7 +967,7 @@
           <button onclick="openDayModal('${iso}')" class="min-h-[64px] sm:min-h-[84px] p-1.5 bg-white hover:bg-sage-light/70 rounded-xl border border-stone/70 flex flex-col items-start text-left transition-colors overflow-hidden">
             <span class="text-xs font-semibold text-charcoal mb-1">${d}</span>
             <div class="w-full space-y-0.5">
-              ${evs.slice(0, 2).map(e => `<div class="text-[9px] sm:text-[10px] px-1.5 py-0.5 rounded truncate text-white ${eventColor(e.category)}">${escapeHtml(e.title)}</div>`).join('')}
+              ${evs.slice(0, 2).map(e => `<div class="text-[9px] sm:text-[10px] px-1.5 py-0.5 rounded truncate text-white ${eventColor(e.category)} ${isPaid(e, iso) ? 'opacity-50 line-through' : ''}">${isPaid(e, iso) ? '✓ ' : ''}${escapeHtml(e.title)}</div>`).join('')}
               ${evs.length > 2 ? `<div class="text-[9px] text-muted pl-1">+${evs.length - 2} more</div>` : ''}
             </div>
           </button>
@@ -999,7 +999,41 @@
     }
 
     function eventsOn(iso) {
-      return state.calendar.events.filter(e => e.date <= iso && iso <= eventEnd(e));
+      return state.calendar.events.filter(e => {
+        if (e.repeat !== 'monthly') return e.date <= iso && iso <= eventEnd(e);
+        if (iso < e.date || (e.repeatUntil && iso > e.repeatUntil)) return false;
+        const [y, m, d] = iso.split('-').map(Number);
+        // a bill due on the 31st lands on the last day of shorter months
+        return d === Math.min(Number(e.date.slice(8)), new Date(y, m, 0).getDate());
+      });
+    }
+
+    function isPaid(ev, iso) {
+      return ev.category === 'bill' && (ev.paidDates || []).includes(iso);
+    }
+
+    function togglePaid(id, iso) {
+      const ev = state.calendar.events.find(e => e.id === id);
+      if (!ev) return;
+      ev.paidDates = isPaid(ev, iso) ? ev.paidDates.filter(d => d !== iso) : [...(ev.paidDates || []), iso];
+      saveState(); openDayModal(iso); renderApp();
+    }
+
+    function setRepeat(id, iso, on) {
+      const ev = state.calendar.events.find(e => e.id === id);
+      if (!ev) return;
+      ev.repeat = on ? 'monthly' : '';
+      delete ev.repeatUntil;
+      saveState(); openDayModal(iso); renderApp();
+    }
+
+    function stopRepeat(id, iso) {
+      const ev = state.calendar.events.find(e => e.id === id);
+      if (!ev) return;
+      const before = new Date(iso + 'T00:00:00');
+      before.setDate(before.getDate() - 1);
+      ev.repeatUntil = toISO(before);
+      saveState(); openDayModal(iso); renderApp();
     }
 
     function eventColor(cat) {
@@ -1020,12 +1054,21 @@
         </div>
         <div class="space-y-2 mb-5">
           ${evs.length === 0 ? `<p class="text-sm text-muted italic">No events scheduled.</p>` : evs.map(e => `
-            <div class="flex items-center justify-between p-2.5 rounded-xl bg-linen border border-stone/70">
-              <div class="flex items-center gap-2">
-                <span class="w-2.5 h-2.5 rounded-full ${eventColor(e.category)}"></span>
-                <span class="text-sm font-medium">${escapeHtml(e.title)}${eventEnd(e) > e.date ? ` <span class="text-xs text-muted">(${formatTripDateRange(e.date, eventEnd(e))})</span>` : ''}</span>
+            <div class="p-2.5 rounded-xl bg-linen border border-stone/70 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="w-2.5 h-2.5 rounded-full ${eventColor(e.category)}"></span>
+                  <span class="text-sm font-medium ${isPaid(e, iso) ? 'line-through text-muted' : ''}">${escapeHtml(e.title)}${e.repeat !== 'monthly' && eventEnd(e) > e.date ? ` <span class="text-xs text-muted">(${formatTripDateRange(e.date, eventEnd(e))})</span>` : ''}</span>
+                </div>
+                <button onclick="deleteCalEvent('${e.id}', '${iso}')" class="text-xs text-terracotta hover:underline shrink-0">${e.repeat === 'monthly' ? 'Remove all' : 'Remove'}</button>
               </div>
-              <button onclick="deleteCalEvent('${e.id}', '${iso}')" class="text-xs text-terracotta hover:underline">Remove</button>
+              ${e.category === 'bill' ? `
+                <div class="flex flex-wrap items-center gap-4 text-xs">
+                  <label class="flex items-center gap-1.5 font-semibold"><input type="checkbox" ${isPaid(e, iso) ? 'checked' : ''} onchange="togglePaid('${e.id}', '${iso}')" class="w-4 h-4 accent-[#4A6352]" /> Paid</label>
+                  <label class="flex items-center gap-1.5"><input type="checkbox" ${e.repeat === 'monthly' && !e.repeatUntil ? 'checked' : ''} onchange="setRepeat('${e.id}', '${iso}', this.checked)" class="w-4 h-4 accent-[#4A6352]" /> Repeats monthly</label>
+                  ${e.repeat === 'monthly' ? `<button onclick="stopRepeat('${e.id}', '${iso}')" class="text-terracotta hover:underline">Stop from this month</button>` : ''}
+                </div>
+              ` : ''}
             </div>
           `).join('')}
         </div>
@@ -1041,6 +1084,7 @@
             <option value="trip">Trip</option>
             <option value="holiday">Holiday / Birthday</option>
           </select>
+          <label class="flex items-center gap-2 text-sm"><input type="checkbox" id="ev-repeat" class="w-4 h-4 accent-[#4A6352]" /> Repeat monthly (bills only)</label>
           <button type="submit" class="w-full py-2.5 rounded-xl bg-sage text-white text-sm font-medium hover:bg-sage-dark">Add to Calendar</button>
         </form>
       `);
@@ -1048,8 +1092,10 @@
 
     function addCalEvent(e, iso) {
       e.preventDefault();
-      const end = document.getElementById('ev-end').value;
-      state.calendar.events.push({ id: uid('ev'), date: iso, endDate: end > iso ? end : iso, title: document.getElementById('ev-title').value.trim(), category: document.getElementById('ev-cat').value });
+      const category = document.getElementById('ev-cat').value;
+      const repeat = category === 'bill' && document.getElementById('ev-repeat').checked ? 'monthly' : '';
+      const end = repeat ? iso : document.getElementById('ev-end').value;
+      state.calendar.events.push({ id: uid('ev'), date: iso, endDate: end > iso ? end : iso, repeat, title: document.getElementById('ev-title').value.trim(), category: document.getElementById('ev-cat').value });
       saveState(); openDayModal(iso); renderApp();
     }
 
